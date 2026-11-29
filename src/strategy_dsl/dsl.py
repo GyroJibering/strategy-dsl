@@ -1,0 +1,118 @@
+"""Python graph construction. Expressions must never become Python booleans."""
+import inspect
+from .ir import Node, Strategy, StrategyError
+
+
+class Expr:
+    def __init__(self, graph, index):
+        self.graph, self.index = graph, index
+
+    @property
+    def dtype(self):
+        return self.graph.nodes[self.index].dtype
+
+    def __bool__(self):
+        raise StrategyError("DSL expressions cannot drive Python if/and/or; use where(), &, |, ~")
+
+    def _binary(self, op, other):
+        return self.graph.operation(op, self, other)
+
+    def __add__(self, x): return self._binary("add", x)
+    def __radd__(self, x): return self.graph.operation("add", x, self)
+    def __sub__(self, x): return self._binary("sub", x)
+    def __rsub__(self, x): return self.graph.operation("sub", x, self)
+    def __mul__(self, x): return self._binary("mul", x)
+    def __rmul__(self, x): return self.graph.operation("mul", x, self)
+    def __truediv__(self, x): return self._binary("div", x)
+    def __rtruediv__(self, x): return self.graph.operation("div", x, self)
+    def __gt__(self, x): return self._binary("gt", x)
+    def __ge__(self, x): return self._binary("ge", x)
+    def __lt__(self, x): return self._binary("lt", x)
+    def __le__(self, x): return self._binary("le", x)
+    def __eq__(self, x): return self._binary("eq", x)
+    def __ne__(self, x): return ~self._binary("eq", x)
+    def __and__(self, x): return self._binary("and", x)
+    def __rand__(self, x): return self.graph.operation("and", x, self)
+    def __or__(self, x): return self._binary("or", x)
+    def __ror__(self, x): return self.graph.operation("or", x, self)
+    def __invert__(self): return self.graph.operation("not", self)
+    def __neg__(self): return self.graph.operation("neg", self)
+    def __abs__(self): return self.graph.operation("abs", self)
+
+    def equals(self, other):
+        return self._binary("eq", other)
+
+    def lag(self, periods=1):
+        return self.graph.operation("lag", self, periods=periods)
+
+    def rolling_mean(self, window, min_valid=None):
+        return self.graph.operation("rolling_mean", self, window=window,
+                                    min_valid=window if min_valid is None else min_valid)
+
+    def rolling_sum(self, window, min_valid=None):
+        return self.graph.operation("rolling_sum", self, window=window,
+                                    min_valid=window if min_valid is None else min_valid)
+
+    def crosses_above(self, other):
+        return self._binary("crosses_above", other)
+
+    def cooldown(self, periods):
+        return self.graph.operation("cooldown", self, periods=periods)
+
+
+class Graph:
+    def __init__(self):
+        self.nodes = []
+
+    def _node(self, op, args, dtype, options):
+        caller = next((frame for frame in inspect.stack()[2:]
+                       if frame.filename != __file__), None)
+        source = "%s:%d" % (caller.filename, caller.lineno) if caller else ""
+        self.nodes.append(Node(op, tuple(args), dtype, tuple(sorted(options.items())), source))
+        return Expr(self, len(self.nodes) - 1)
+
+    def input(self, name, dtype="float64"):
+        return self._node("input", (), dtype, {"field": name})
+
+    def constant(self, value):
+        if type(value) not in (bool, int, float):
+            raise StrategyError("Constants must be boolean or numeric")
+        return self._node("constant", (), "bool" if type(value) is bool else "float64", {"value": value})
+
+    def operation(self, op, *values, **options):
+        operands = []
+        for value in values:
+            expr = value if isinstance(value, Expr) else self.constant(value)
+            if expr.graph is not self:
+                raise StrategyError("Cannot mix expressions from different graphs")
+            operands.append(expr)
+        if op in ("gt", "ge", "lt", "le", "eq", "and", "or", "not", "crosses_above", "cooldown"):
+            dtype = "bool"
+        elif op == "where":
+            dtype = operands[1].dtype
+        else:
+            dtype = operands[0].dtype
+        return self._node(op, [e.index for e in operands], dtype, options)
+
+    def build(self, name, *, reset_on_session=False, **outputs):
+        if any(not isinstance(e, Expr) or e.graph is not self for e in outputs.values()):
+            raise StrategyError("Outputs must be expressions of this graph")
+        # Keep only reachable nodes, preserving stable topological order.
+        reachable = set()
+        pending = [e.index for e in outputs.values()]
+        while pending:
+            index = pending.pop()
+            if index not in reachable:
+                reachable.add(index)
+                pending.extend(self.nodes[index].args)
+        mapping = {old: new for new, old in enumerate(sorted(reachable))}
+        nodes = tuple(Node(self.nodes[i].op, tuple(mapping[a] for a in self.nodes[i].args),
+                           self.nodes[i].dtype, self.nodes[i].options, self.nodes[i].source)
+                      for i in sorted(reachable))
+        return Strategy(name, nodes, tuple((k, mapping[v.index]) for k, v in outputs.items()), reset_on_session)
+
+
+def where(condition, yes, no):
+    if not isinstance(condition, Expr):
+        raise StrategyError("where condition must be a DSL expression")
+    return condition.graph.operation("where", condition, yes, no)
