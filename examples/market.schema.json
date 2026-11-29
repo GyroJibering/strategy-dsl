@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "time_unit": "ns",
+  "columns": {
+    "symbol": "ticker",
+    "arrival_seq": "sequence",
+    "event_time": "exchange_ns",
+    "available_at": "receive_ns",
+    "session": "trading_session"
+  },
+  "fields": {
+    "close": {"column": "close_px", "dtype": "float64"}
+  },
+  "null_values": ["", "NA", "null"]
+}
