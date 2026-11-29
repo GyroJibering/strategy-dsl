@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "strategy-dsl"
+version = "0.1.0"
+description = "Typed streaming factors with Python and generated C++ execution"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+strategy-dsl = "strategy_dsl.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+strategy_dsl = ["*.hpp"]
