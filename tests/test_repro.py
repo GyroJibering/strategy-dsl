@@ -47,7 +47,7 @@ class ReproductionTests(unittest.TestCase):
         self.assertEqual(result["status"], "reproduced")
         self.assertEqual(result["events_executed"], 7)
         self.assertEqual(result["observed"]["event"]["arrival_seq"], 38)
-        self.assertEqual(len(result["state_before"]["reference"]["symbols"]["AAA"]["histories"]["1"]), 19)
+        self.assertEqual(len(result["state_before"]["reference"]["symbols"]["AAA"]["histories"]["0"]), 19)
         # The bundle includes its native code/library and can be moved away from
         # the original build path without depending on its absolute location.
         with tempfile.TemporaryDirectory() as moved:
@@ -135,7 +135,7 @@ class ReproductionTests(unittest.TestCase):
                     # Preserve the latent native-only corruption at checkpoint 32.
                     trace = native.last_trace
                     snapshot = native.snapshot()
-                    snapshot["symbols"]["AAA"]["histories"]["1"][0] = 50.0
+                    snapshot["symbols"]["AAA"]["histories"]["0"][0] = 50.0
                     native.restore(snapshot)
                     native.last_trace = trace
                 return outputs

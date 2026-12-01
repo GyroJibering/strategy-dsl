@@ -1,10 +1,15 @@
 """Python graph construction. Expressions must never become Python booleans."""
+from dataclasses import replace
+import math
 import sys
+
+from .ir import Node, Strategy, StrategyError, optimize
 from .ops import get_op
-from .ir import Node, Strategy, StrategyError
 
 
 class Expr:
+    __hash__ = None  # == builds a graph node, so expressions cannot be dict keys
+
     def __init__(self, graph, index):
         self.graph, self.index = graph, index
 
@@ -14,6 +19,10 @@ class Expr:
 
     def __bool__(self):
         raise StrategyError("DSL expressions cannot drive Python if/and/or; use where(), &, |, ~")
+
+    def __repr__(self):
+        node = self.graph.nodes[self.index]
+        return "<Expr %s %s %s>" % (node.label, node.dtype, node.source)
 
     def _binary(self, op, other):
         return self.graph.operation(op, self, other)
@@ -40,11 +49,18 @@ class Expr:
     def __neg__(self): return self.graph.operation("neg", self)
     def __abs__(self): return self.graph.operation("abs", self)
 
+    def named(self, name):
+        """Label this node in errors, traces and reports. Does not change the fingerprint."""
+        if not isinstance(name, str) or not name:
+            raise StrategyError("Node name must be a nonempty string")
+        self.graph.nodes[self.index] = replace(self.graph.nodes[self.index], name=name)
+        return self
+
     def equals(self, other):
         return self._binary("eq", other)
 
     def is_valid(self):
-        """Return a non-missing bool, including for missing numeric/bool values."""
+        """A valid bool: False for missing values, True otherwise (0 and False are valid)."""
         return self.graph.operation("is_valid", self)
 
     def mask(self, condition):
@@ -54,19 +70,73 @@ class Expr:
         """
         return self.graph.operation("mask", self, condition)
 
+    def sqrt(self):
+        return self.graph.operation("sqrt", self)
+
+    # ---- event-count history. Invalid events occupy a slot.
     def lag(self, periods=1):
         return self.graph.operation("lag", self, periods=periods)
 
-    def rolling_mean(self, window, min_valid=None):
-        return self.graph.operation("rolling_mean", self, window=window,
-                                    min_valid=window if min_valid is None else min_valid)
+    def diff(self, periods=1):
+        return self - self.lag(periods)
+
+    def pct_change(self, periods=1):
+        """x / x.lag(periods) - 1; invalid when the old value is zero."""
+        return self / self.lag(periods) - 1.0
 
     def rolling_sum(self, window, min_valid=None):
-        return self.graph.operation("rolling_sum", self, window=window,
-                                    min_valid=window if min_valid is None else min_valid)
+        return self._rolling("rolling_sum", window, min_valid)
+
+    def rolling_mean(self, window, min_valid=None):
+        return self._rolling("rolling_mean", window, min_valid)
+
+    def rolling_var(self, window, min_valid=None, ddof=1):
+        """Exact variance of valid values. ddof=1 (sample) needs at least 2 values."""
+        return self._rolling("rolling_var", window, min_valid, ddof=ddof)
+
+    def rolling_std(self, window, min_valid=None, ddof=1):
+        return self.rolling_var(window, min_valid, ddof).sqrt()
+
+    def rolling_min(self, window, min_valid=None):
+        return self._rolling("rolling_min", window, min_valid)
+
+    def rolling_max(self, window, min_valid=None):
+        return self._rolling("rolling_max", window, min_valid)
+
+    def rolling_zscore(self, window, min_valid=None, ddof=1):
+        """(x - mean) / std over the window that includes x; invalid when std is 0."""
+        return (self - self.rolling_mean(window, min_valid)) / self.rolling_std(window, min_valid, ddof)
+
+    def _rolling(self, op, window, min_valid, **options):
+        minimum = window if min_valid is None else min_valid
+        return self.graph.operation(op, self, window=window, min_valid=minimum, **options)
+
+    def ewm_mean(self, alpha=None, *, span=None, halflife=None, adjust=False, min_valid=1):
+        """Exponentially weighted mean over valid values (pandas ignore_na=True).
+
+        Give exactly one of alpha, span (alpha = 2/(span+1)) or halflife
+        (alpha = 1 - 0.5**(1/halflife)). adjust=False is the recursive form
+        m = (1-alpha)*m + alpha*x; adjust=True matches pandas adjust=True.
+        Invalid inputs do not move the mean; min_valid counts valid inputs.
+        """
+        given = [v is not None for v in (alpha, span, halflife)]
+        if sum(given) != 1:
+            raise StrategyError("ewm_mean needs exactly one of alpha, span, halflife")
+        if span is not None:
+            if type(span) not in (int, float) or not span >= 1:
+                raise StrategyError("span must be >= 1")
+            alpha = 2.0 / (span + 1.0)
+        elif halflife is not None:
+            if type(halflife) not in (int, float) or not 0 < halflife < math.inf:
+                raise StrategyError("halflife must be positive")
+            alpha = 1.0 - 0.5 ** (1.0 / halflife)
+        return self.graph.operation("ewm_mean", self, alpha=alpha, adjust=adjust, min_valid=min_valid)
 
     def crosses_above(self, other):
         return self._binary("crosses_above", other)
+
+    def crosses_below(self, other):
+        return self._binary("crosses_below", other)
 
     def cooldown(self, periods):
         return self.graph.operation("cooldown", self, periods=periods)
@@ -76,8 +146,9 @@ class Graph:
     def __init__(self):
         self.nodes = []
 
-    def _node(self, op, args, dtype, options):
-        get_op(op).infer([self.nodes[a].dtype for a in args], options, dtype)
+    def _node(self, op, args, options):
+        dtype = options.pop("dtype", "float64")
+        dtype = get_op(op).infer([self.nodes[a].dtype for a in args], options, dtype)
         caller = sys._getframe(1)
         try:
             while caller is not None and caller.f_code.co_filename == __file__:
@@ -89,12 +160,12 @@ class Graph:
         return Expr(self, len(self.nodes) - 1)
 
     def input(self, name, dtype="float64"):
-        return self._node("input", (), dtype, {"field": name})
+        return self._node("input", (), {"field": name, "dtype": dtype})
 
     def constant(self, value):
         if type(value) not in (bool, int, float):
             raise StrategyError("Constants must be boolean or numeric")
-        return self._node("constant", (), "bool" if type(value) is bool else "float64", {"value": value})
+        return self._node("constant", (), {"value": value, "dtype": "bool" if type(value) is bool else "float64"})
 
     def operation(self, op, *values, **options):
         operands = []
@@ -103,25 +174,14 @@ class Graph:
             if expr.graph is not self:
                 raise StrategyError("Cannot mix expressions from different graphs")
             operands.append(expr)
-        dtype = get_op(op).infer([e.dtype for e in operands], options)
-        return self._node(op, [e.index for e in operands], dtype, options)
+        return self._node(op, [e.index for e in operands], options)
 
     def build(self, name, *, reset_on_session=False, **outputs):
+        """Freeze outputs into a Strategy: fold constants, merge duplicates, drop dead nodes."""
         if any(not isinstance(e, Expr) or e.graph is not self for e in outputs.values()):
             raise StrategyError("Outputs must be expressions of this graph")
-        # Keep only reachable nodes, preserving stable topological order.
-        reachable = set()
-        pending = [e.index for e in outputs.values()]
-        while pending:
-            index = pending.pop()
-            if index not in reachable:
-                reachable.add(index)
-                pending.extend(self.nodes[index].args)
-        mapping = {old: new for new, old in enumerate(sorted(reachable))}
-        nodes = tuple(Node(self.nodes[i].op, tuple(mapping[a] for a in self.nodes[i].args),
-                           self.nodes[i].dtype, self.nodes[i].options, self.nodes[i].source)
-                      for i in sorted(reachable))
-        return Strategy(name, nodes, tuple((k, mapping[v.index]) for k, v in outputs.items()), reset_on_session)
+        nodes, mapped = optimize(self.nodes, tuple((k, v.index) for k, v in outputs.items()))
+        return Strategy(name, nodes, mapped, reset_on_session)
 
 
 def where(condition, yes, no):

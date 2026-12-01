@@ -9,7 +9,7 @@
 
 int main(void) {
     void* engine = sd_create();
-    if (!engine || sd_abi_version() != 1) return 2;
+    if (!engine || sd_abi_version() != 2) return 2;
     sd_value input[1], trace[4];
     for (int i = 0; i <= 20; ++i) {
         input[0].value = i == 20 ? 101.0 : 100.0;

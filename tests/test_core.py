@@ -244,7 +244,7 @@ class NativeTests(unittest.TestCase):
             with self.assertRaises(StrategyError):
                 native.restore(bad)
             self.assertEqual(native.snapshot(), before)
-            for raw in [b"", b"SDSTATE1 wrong -1 -1 0", b"SDSTATE1 " + self.strategy.fingerprint.encode() + b" 0 0 -1"]:
+            for raw in [b"", b"SDSTATE2 wrong -1 -1 0", b"SDSTATE2 " + self.strategy.fingerprint.encode() + b" 0 0 -1"]:
                 self.assertEqual(native.library.sd_restore(native._handle, raw, len(raw)), 1)
                 self.assertEqual(native.snapshot(), before)
 
