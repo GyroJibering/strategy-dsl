@@ -15,7 +15,7 @@ OPS = {
     "div": 2, "neg": 1, "abs": 1, "gt": 2, "ge": 2, "lt": 2,
     "le": 2, "eq": 2, "and": 2, "or": 2, "not": 1, "where": 3,
     "lag": 1, "rolling_sum": 1, "rolling_mean": 1, "crosses_above": 2,
-    "cooldown": 1,
+    "cooldown": 1, "is_valid": 1, "mask": 2,
 }
 
 
@@ -95,6 +95,12 @@ class Strategy:
                 if not good:
                     raise StrategyError(prefix + ": invalid constant")
                 expected = n.dtype
+            elif n.op == "is_valid":
+                expected = "bool"
+            elif n.op == "mask":
+                if types[1] != "bool":
+                    raise StrategyError(prefix + ": mask requires a boolean condition")
+                expected = types[0]
             elif n.op in ("and", "or", "not", "cooldown"):
                 if any(t != "bool" for t in types):
                     raise StrategyError(prefix + ": boolean operands required")

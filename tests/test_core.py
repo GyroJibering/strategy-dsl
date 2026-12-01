@@ -149,6 +149,8 @@ class NativeTests(unittest.TestCase):
             add=x + y, sub=x - y, mul=x * y, div=x / y, neg=-x, abs=abs(x),
             gt=x > y, ge=x >= y, lt=x < y, le=x <= y, eq=x.equals(y),
             both=flag & (x > y), either=flag | (x > y), inverse=~flag,
+            valid=x.is_valid(), valid_bool=flag.is_valid(),
+            masked=x.mask(flag), masked_bool=flag.mask(x > y),
             branch=where(flag, x, y), branch_bool=where(flag, True, x > y),
             lag=x.lag(3), lag_bool=flag.lag(), mean=x.rolling_mean(5, 3),
             total=x.rolling_sum(3, 1), crossing=x.crosses_above(y), fire=flag.cooldown(3))

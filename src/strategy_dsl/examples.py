@@ -3,7 +3,7 @@ from collections import deque
 import hashlib
 import math
 from pathlib import Path
-from .dsl import Graph
+from .dsl import Graph, rolling_vwap
 from .ir import StrategyError
 from .runtime import Event
 
@@ -102,3 +102,61 @@ def synthetic_events(count=240):
             price = None
         yield Event(symbol, i, i * 1_000_000, i * 1_000_000 + 100,
                     {"close": price}, "session1" if i < 160 else "session2")
+
+
+def vwap_strategy(window=3, min_valid=2):
+    graph = Graph()
+    value = rolling_vwap(graph.input("price"), graph.input("volume"), window, min_valid)
+    return graph.build("paired_rolling_vwap", reset_on_session=True, vwap=value)
+
+
+class PythonRollingVWAP:
+    """Independent row-based baseline; does not use DSL operators or state.
+
+    Accepts normalized events (as supplied by compare); also normalizes raw
+    non-finite prices/volumes for the standalone synthetic example.
+    """
+    def __init__(self, window=3, min_valid=2):
+        minimum = window if min_valid is None else min_valid
+        if (type(window) is not int or not 1 <= window <= 1_000_000
+                or type(minimum) is not int or not 1 <= minimum <= window):
+            raise StrategyError("Invalid VWAP window/min_valid")
+        self.window, self.minimum = window, minimum
+        self.states = {}
+
+    def step(self, event):
+        state = self.states.get(event.symbol)
+        if state is None or state[0] != event.session:
+            state = (event.session, deque(maxlen=self.window))
+            self.states[event.symbol] = state
+        price, volume = event.values["price"], event.values["volume"]
+        pair = None
+        if (price is not None and volume is not None
+                and math.isfinite(price) and math.isfinite(volume) and volume >= 0):
+            pair = (float(price), float(volume))
+        state[1].append(pair)
+        rows = [row for row in state[1] if row is not None]
+        if len(rows) < self.minimum:
+            return {"vwap": None}
+        numerator, denominator = 0.0, 0.0
+        for price, volume in rows:
+            product = price * volume
+            if not math.isfinite(product):
+                return {"vwap": None}
+            numerator += product
+            denominator += volume
+        if not math.isfinite(numerator) or not math.isfinite(denominator) or denominator == 0:
+            return {"vwap": None}
+        value = numerator / denominator
+        return {"vwap": value if math.isfinite(value) else None}
+
+
+def vwap_events():
+    """180 synthetic events, three symbols, missing pairs and a session reset."""
+    pairs = [(10.0, 1.0), (None, 9.0), (20.0, 1.0), (30.0, None),
+             (40.0, 0.0), (50.0, -1.0), (None, None), (60.0, 2.0),
+             (70.0, 3.0), (80.0, 1.0)]
+    for i in range(180):
+        price, volume = pairs[(i // 3) % len(pairs)]
+        yield Event("ABC"[i % 3], i, i, i, {"price": price, "volume": volume},
+                    "day1" if i < 90 else "day2")

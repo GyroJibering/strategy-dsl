@@ -77,6 +77,10 @@ class EventGate:
 
 
 def calculate(op, args):
+    if op == "is_valid":
+        return args[0] is not None
+    if op == "mask":
+        return args[0] if args[1] is True else None
     if op == "where":
         return None if args[0] is None else args[1] if args[0] else args[2]
     # Boolean operations deliberately propagate invalid values, without short circuit.

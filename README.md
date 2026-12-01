@@ -67,7 +67,35 @@ print(result)  # mean=100.05，signal=True
 
 这是构建表达式图的 Python 接口，不会翻译任意 Python 程序。表达式用于 Python `if`、`and`、`or` 时会报错；条件表达式用 `where`，逐值布尔运算用 `&`、`|`、`~`。比较组合要加括号，如 `(close > mean) & (volume > 0)`。
 
-当前算子：加减乘除、负号、绝对值、比较、布尔逻辑、条件选择、lag、rolling sum/mean、上穿与冷却期。无效值用 `None` 表示。详细含义见 [计算语义](docs/semantics.md)。
+当前算子：加减乘除、负号、绝对值、比较、布尔逻辑、条件选择、有效性判断 `is_valid()`、掩码 `mask()`、lag、rolling sum/mean、上穿与冷却期；另提供组合函数 `rolling_vwap()`。无效值用 `None` 表示。详细含义见 [计算语义](docs/semantics.md)。
+
+### 缺失值与滚动 VWAP
+
+价格和成交量必须成对参与聚合。分别计算 `rolling_sum(price * volume) / rolling_sum(volume)`，会让缺价那笔成交量只进入分母。直接使用：
+
+```python
+from strategy_dsl import Graph, Event, Interpreter, rolling_vwap
+
+g = Graph()
+price, volume = g.input("price"), g.input("volume")
+factor = rolling_vwap(price, volume, window=3, min_valid=2)
+strategy = g.build("vwap", reset_on_session=True, vwap=factor)
+engine = Interpreter(strategy)
+for i, (p, v) in enumerate([(10, 1), (None, 9), (20, 1)]):
+    result = engine.step(Event("AAA", i, i, i, {"price": p, "volume": v}))
+print(result)  # {'vwap': 15.0}，不是 30/11
+```
+
+`window=3` 表示最近三次该标的事件，不是最近三笔有效成交；无效事件也占位。`min_valid` 统计有效价量对，默认等于窗口长度：以上输入若省略 `min_valid=2`，第三笔仍返回 `None`。价格或量缺失/非有限、或者成交量为负时，整对不参与两个聚合；零成交量计入有效对数，但总成交量为零时结果为 `None`。有效价量乘积溢出时，结果在该笔离开窗口前保持无效，不静默漏算一笔成交。
+
+自定义其他因子时，可用 `price.is_valid() & volume.is_valid()` 显式构造有效性条件，用 `value.mask(condition)` 保留满足条件的值；条件为 False 或无效时结果为 `None`。`mask` 不删除事件，也不停止上游状态推进。VWAP 的负成交量、溢出和预热政策见 [计算语义](docs/semantics.md)，不能把任意加权指标自动当作同一业务口径。
+
+完整示例包含三个标的、会话切换及独立普通 Python 基线，生成三方对照报告：
+
+```bash
+PYTHONPATH=src python3 examples/vwap_workflow.py
+PYTHONPATH=src python3 -m unittest discover -s tests -p test_vwap.py -v
+```
 
 ## 从研究执行到原生交付
 

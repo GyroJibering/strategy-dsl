@@ -42,6 +42,17 @@ class Expr:
     def equals(self, other):
         return self._binary("eq", other)
 
+    def is_valid(self):
+        """Return a non-missing bool, including for missing numeric/bool values."""
+        return self.graph.operation("is_valid", self)
+
+    def mask(self, condition):
+        """Keep this value only when condition is valid and True.
+
+        This is not a row filter: upstream state still advances on every event.
+        """
+        return self.graph.operation("mask", self, condition)
+
     def lag(self, periods=1):
         return self.graph.operation("lag", self, periods=periods)
 
@@ -86,7 +97,7 @@ class Graph:
             if expr.graph is not self:
                 raise StrategyError("Cannot mix expressions from different graphs")
             operands.append(expr)
-        if op in ("gt", "ge", "lt", "le", "eq", "and", "or", "not", "crosses_above", "cooldown"):
+        if op in ("gt", "ge", "lt", "le", "eq", "and", "or", "not", "crosses_above", "cooldown", "is_valid"):
             dtype = "bool"
         elif op == "where":
             dtype = operands[1].dtype
@@ -116,3 +127,26 @@ def where(condition, yes, no):
     if not isinstance(condition, Expr):
         raise StrategyError("where condition must be a DSL expression")
     return condition.graph.operation("where", condition, yes, no)
+
+
+def rolling_vwap(price, volume, window, min_valid=None):
+    """Event-window VWAP over finite price/volume pairs with volume >= 0.
+
+    Missing/rejected pairs occupy a window slot but contribute to neither sum.
+    Zero volume counts as a valid pair; a zero total volume returns None.
+    min_valid defaults to window and counts pairs, not elapsed events.
+    Product overflow invalidates the result until that pair leaves the window;
+    it must not silently remove a valid trade from the numerator alone.
+    """
+    if (not isinstance(price, Expr) or not isinstance(volume, Expr)
+            or price.graph is not volume.graph
+            or price.dtype != "float64" or volume.dtype != "float64"):
+        raise StrategyError("rolling_vwap requires numeric price/volume expressions from the same graph")
+    # where turns a missing volume comparison into an explicit False. Boolean
+    # operators deliberately propagate None elsewhere in the DSL.
+    paired = price.is_valid() & where(volume.is_valid(), volume >= 0, False)
+    product = price * volume
+    numerator = product.mask(paired).rolling_sum(window, min_valid)
+    denominator = volume.mask(paired).rolling_sum(window, min_valid)
+    overflow = where(paired & ~product.is_valid(), 1.0, 0.0).rolling_sum(window, 1)
+    return (numerator / denominator).mask(overflow == 0)

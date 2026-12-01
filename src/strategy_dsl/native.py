@@ -94,6 +94,11 @@ def generate_cpp(strategy):
             a = args[0]
             calculation = {"neg": "-%s.value", "abs": "std::abs(%s.value)", "not": "!%s.value"}[op] % a
             expr = "%s.valid ? %s(%s) : invalid()" % (a, "boolean" if op == "not" else "number", calculation)
+        elif op == "is_valid":
+            expr = "boolean(%s.valid)" % args[0]
+        elif op == "mask":
+            value, condition = args
+            expr = "%s.valid && %s.value != 0 ? %s : invalid()" % (condition, condition, value)
         elif op == "where":
             expr = "choose(%s)" % ", ".join(args)
         elif op == "lag":
