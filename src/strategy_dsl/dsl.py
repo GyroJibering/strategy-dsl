@@ -1,5 +1,6 @@
 """Python graph construction. Expressions must never become Python booleans."""
-import inspect
+import sys
+from .ops import get_op
 from .ir import Node, Strategy, StrategyError
 
 
@@ -76,9 +77,14 @@ class Graph:
         self.nodes = []
 
     def _node(self, op, args, dtype, options):
-        caller = next((frame for frame in inspect.stack()[2:]
-                       if frame.filename != __file__), None)
-        source = "%s:%d" % (caller.filename, caller.lineno) if caller else ""
+        get_op(op).infer([self.nodes[a].dtype for a in args], options, dtype)
+        caller = sys._getframe(1)
+        try:
+            while caller is not None and caller.f_code.co_filename == __file__:
+                caller = caller.f_back
+            source = "%s:%d" % (caller.f_code.co_filename, caller.f_lineno) if caller else ""
+        finally:
+            del caller
         self.nodes.append(Node(op, tuple(args), dtype, tuple(sorted(options.items())), source))
         return Expr(self, len(self.nodes) - 1)
 
@@ -97,12 +103,7 @@ class Graph:
             if expr.graph is not self:
                 raise StrategyError("Cannot mix expressions from different graphs")
             operands.append(expr)
-        if op in ("gt", "ge", "lt", "le", "eq", "and", "or", "not", "crosses_above", "cooldown", "is_valid"):
-            dtype = "bool"
-        elif op == "where":
-            dtype = operands[1].dtype
-        else:
-            dtype = operands[0].dtype
+        dtype = get_op(op).infer([e.dtype for e in operands], options)
         return self._node(op, [e.index for e in operands], dtype, options)
 
     def build(self, name, *, reset_on_session=False, **outputs):

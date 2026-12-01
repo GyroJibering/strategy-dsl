@@ -2,21 +2,11 @@
 from dataclasses import dataclass
 import hashlib
 import json
-import math
 from typing import Tuple
 
 
-class StrategyError(ValueError):
-    pass
-
-
-OPS = {
-    "input": 0, "constant": 0, "add": 2, "sub": 2, "mul": 2,
-    "div": 2, "neg": 1, "abs": 1, "gt": 2, "ge": 2, "lt": 2,
-    "le": 2, "eq": 2, "and": 2, "or": 2, "not": 1, "where": 3,
-    "lag": 1, "rolling_sum": 1, "rolling_mean": 1, "crosses_above": 2,
-    "cooldown": 1, "is_valid": 1, "mask": 2,
-}
+from .errors import StrategyError
+from .ops import OPS
 
 
 @dataclass(frozen=True)
@@ -64,7 +54,7 @@ class Strategy:
                     or any(not isinstance(p, tuple) or len(p) != 2 or not isinstance(p[0], str) for p in n.options)):
                 raise StrategyError("Malformed IR node %d" % i)
             prefix = "node %d (%s, %s)" % (i, n.op, n.source)
-            if n.op not in OPS or len(n.args) != OPS[n.op]:
+            if n.op not in OPS or len(n.args) != OPS[n.op].arity:
                 raise StrategyError(prefix + ": unknown operator or wrong arity")
             if any(type(a) is not int or a < 0 or a >= i for a in n.args):
                 raise StrategyError(prefix + ": operands must reference earlier nodes")
@@ -72,65 +62,18 @@ class Strategy:
                 raise StrategyError(prefix + ": unsupported dtype")
             c = n.config
             types = [self.nodes[a].dtype for a in n.args]
-            expected_options = set()
+            try:
+                expected = OPS[n.op].infer(types, c, n.dtype)
+            except StrategyError as exc:
+                raise StrategyError("%s: %s" % (prefix, exc)) from None
+            if n.dtype != expected or len(n.options) != len(c):
+                raise StrategyError(prefix + ": incorrect result type or duplicate options")
             if n.op == "input":
-                expected_options = {"field"}
-                field = c.get("field")
-                if not isinstance(field, str) or not field:
-                    raise StrategyError(prefix + ": missing input field")
+                field = c["field"]
                 if field in inputs and inputs[field] != n.dtype:
                     raise StrategyError(prefix + ": conflicting input types")
                 inputs[field] = n.dtype
-                expected = n.dtype
-            elif n.op == "constant":
-                expected_options = {"value"}
-                value = c.get("value")
-                if n.dtype == "bool":
-                    good = type(value) is bool
-                else:
-                    try:
-                        good = type(value) in (float, int) and math.isfinite(value)
-                    except OverflowError:
-                        good = False
-                if not good:
-                    raise StrategyError(prefix + ": invalid constant")
-                expected = n.dtype
-            elif n.op == "is_valid":
-                expected = "bool"
-            elif n.op == "mask":
-                if types[1] != "bool":
-                    raise StrategyError(prefix + ": mask requires a boolean condition")
-                expected = types[0]
-            elif n.op in ("and", "or", "not", "cooldown"):
-                if any(t != "bool" for t in types):
-                    raise StrategyError(prefix + ": boolean operands required")
-                expected = "bool"
-            elif n.op == "where":
-                if types[0] != "bool" or types[1] != types[2]:
-                    raise StrategyError(prefix + ": where needs boolean condition and matching branches")
-                expected = types[1]
-            elif n.op == "lag":
-                expected = types[0]
-            elif n.op == "eq":
-                if types[0] != types[1]:
-                    raise StrategyError(prefix + ": equality requires matching types")
-                expected = "bool"
-            else:
-                if any(t != "float64" for t in types):
-                    raise StrategyError(prefix + ": numeric operands required")
-                expected = "bool" if n.op in ("gt", "ge", "lt", "le", "eq", "crosses_above") else "float64"
-            if n.dtype != expected:
-                raise StrategyError(prefix + ": incorrect result type")
-            if n.op in ("lag", "rolling_sum", "rolling_mean", "cooldown"):
-                expected_options = {"periods"} if n.op in ("lag", "cooldown") else {"window", "min_valid"}
-                if any(type(c.get(k)) is not int or c[k] < 1 for k in expected_options):
-                    raise StrategyError(prefix + ": positive integer window/periods required")
-                if "window" in c and c["min_valid"] > c["window"]:
-                    raise StrategyError(prefix + ": min_valid exceeds window")
-                if max(c.values()) > 1_000_000:
-                    raise StrategyError(prefix + ": state window exceeds supported limit")
-            if set(c) != expected_options or len(n.options) != len(c):
-                raise StrategyError(prefix + ": invalid options")
+
         names = set()
         for name, index in self.outputs:
             if not isinstance(name, str) or not name or name in names:
