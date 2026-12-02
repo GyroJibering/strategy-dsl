@@ -6,9 +6,16 @@ jobs:
   test:
     timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ['3.9', '3.12']
+        exclude:
+          - os: ubuntu-latest
+            python: '3.9'
+        include:
+          - os: ubuntu-24.04
+            python: '3.9'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -19,3 +26,27 @@ jobs:
       - run: python -m pip install .
       - run: python -m unittest discover -s tests -v
       - run: strategy-dsl demo --out artifacts/ci-demo
+      - name: Verify injected window mismatch
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import subprocess
+
+          result = subprocess.run(
+              ['strategy-dsl', 'demo', '--inject-bug', '--out', 'artifacts/ci-bug'],
+              capture_output=True, text=True,
+          )
+          print(result.stdout)
+          print(result.stderr)
+          assert result.returncode == 1, result.returncode
+          summary = json.loads(result.stdout)
+          assert summary['status'] == 'mismatch', summary
+          report = json.loads(Path(summary['report']).with_suffix('.json').read_text())
+          mismatch = report['mismatch']
+          assert mismatch['stage'] == 'original_vs_interpreter', mismatch
+          assert mismatch['event']['arrival_seq'] == 38, mismatch
+          assert mismatch['event']['symbol'] == 'AAA', mismatch
+          assert mismatch['output'] == 'mean', mismatch
+          PY
