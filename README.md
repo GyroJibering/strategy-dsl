@@ -124,3 +124,5 @@ CSV 接入、命令行、参数批量实验和复现包的完整用法见 [使�
 | [开发状态](docs/status.md) | 已有的验证证据和下一步工作 |
 
 运行测试：`python -m unittest discover -s tests`
+
+欢迎使用和反馈，后续应该还会长期更新
